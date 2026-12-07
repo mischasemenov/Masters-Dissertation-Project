@@ -47,6 +47,29 @@ def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=FIT_
 vmap_predict = jax.vmap(predict_gp, in_axes=(None, None, None, 0, 0, 0, 0))
 
 
+def load_point_params(date_str, prior_dir="results/surfaces", tables_dir="results/tables"):
+    """
+    Returns (var_f, ell_k, ell_t, var_n, source) for the point-estimated GP, or None if nothing is found.
+    The baseline is the fit saved by 04_gp_point_estimation.py; the best-LML run from 06_restart_sensitivity.py
+    is used only as a fallback when that file is missing.
+    """
+    point_params_path = os.path.join(prior_dir, f"point_fit_{date_str}.npz")
+    restarts_path = os.path.join(tables_dir, f"restart_runs_{date_str}.csv")
+
+    if os.path.exists(point_params_path):
+        p = np.load(point_params_path)
+        return float(p['var_f']), float(p['ell_k']), float(p['ell_t']), float(p['var_n']), "04_gp_point_estimation"
+
+    if os.path.exists(restarts_path):
+        print(f"Warning: {point_params_path} not found; falling back to the best restart in {restarts_path}.")
+        restarts_df = pd.read_csv(restarts_path)
+        best = restarts_df.loc[restarts_df['lml'].idxmax()]
+        return (float(best['variance']), float(best['ell_k']), float(best['ell_t']), float(best['noise']),
+                "06_restart_sensitivity")
+
+    return None
+
+
 def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surfaces",
                     hmc_dir="results/diagnostics", tables_dir="results/tables"):
     """
@@ -92,28 +115,13 @@ def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surf
 
     prior_test = prior.predict(X_test)
     prior_grid = prior.predict(X_grid)
-    point_params_path = os.path.join(prior_dir, f"point_fit_{date_str}.npz")
-    restarts_path = os.path.join(tables_dir, f"restart_runs_{date_str}.csv")
-
-    if os.path.exists(point_params_path):
-        #loaded directly from script 04 outputs
-        point_params = np.load(point_params_path)
-        var_f = point_params['var_f']
-        ell_k = point_params['ell_k']
-        ell_t = point_params['ell_t']
-        var_n = point_params['var_n']
-    elif os.path.exists(restarts_path):
-        #loaded from script 06 restarts csv
-        restarts_df = pd.read_csv(restarts_path)
-        best_point = restarts_df.loc[restarts_df['lml'].idxmax()]
-        var_f = best_point['variance']
-        ell_k = best_point['ell_k']
-        ell_t = best_point['ell_t']
-        var_n = best_point['noise']
-    else:
+    point_params = load_point_params(date_str, prior_dir=prior_dir, tables_dir=tables_dir)
+    if point_params is None:
         print(f"Skipping {date_str}: No point estimation parameters found.")
         print(f"Ensure 04_gp_point_estimation or 06_restart_sensitivity ran successfully.")
         return None
+    var_f, ell_k, ell_t, var_n, point_source = point_params
+    print(f"Point-estimated GP hyperparameters for {date_str} taken from {point_source}.")
 
     #construct the Point-Estimated baseline GP model
     point_kernel = ConstantKernel(var_f, "fixed") * \

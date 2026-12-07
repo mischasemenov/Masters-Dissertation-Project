@@ -90,6 +90,11 @@ def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surface
     with open(os.path.join(out_dir, f"point_gp_{date_str}.json"), "w") as f:
         json.dump(results, f, indent=4)
 
+    #save the fitted hyperparameters where 08_compare_results.py looks for the point-estimated baseline
+    os.makedirs(prior_dir, exist_ok=True)
+    np.savez(os.path.join(prior_dir, f"point_fit_{date_str}.npz"),
+             var_f=params[0], ell_k=params[1], ell_t=params[2], var_n=params[3])
+
     print(f"Point GP LML: {results['lml']:.2f}, OOS IV RMSE: {rmse_iv:.6f}")
 
 
