@@ -62,7 +62,9 @@ def run_restart_sensitivity(date_str, n_runs=20, proc_dir="data/processed", prio
         gp = GaussianProcessRegressor(kernel=kernel, n_restarts_optimizer=0, random_state=seed)
 
         #inject random noise into initial theta to simulate random starts, intuitively, we are perturbing the existing parameters so that each run starts from a different point in parameter space
-        theta_initial = kernel.theta + np.random.normal(0, 1, size=kernel.theta.shape)
+        # seeded per run, so each restart starts somewhere different but the whole table is reproducible
+        rng = np.random.default_rng(seed)
+        theta_initial = kernel.theta + rng.normal(0, 1, size=kernel.theta.shape)
         kernel.theta = theta_initial
 
         gp.fit(X_train_s, y_train_s)
