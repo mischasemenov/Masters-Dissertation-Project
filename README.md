@@ -147,7 +147,7 @@ python run_all.py
 
 ## 📄 Manuscript
 
-The complete text, including full empirical results, methodologies, figures, and references, is available in **[`main_text/Master's Dissertation Final.pdf`](https://github.com/mishavelial/Masters-Dissertation-Project/blob/main/main_text/Master's%20Dissertation%20Final.pdf)**.
+The complete text, including full empirical results, methodologies, figures, and references, is available in **[`main_text/Master's Dissertation Final.pdf`](https://github.com/mischasemenov/Masters-Dissertation-Project/blob/main/main_text/Master's%20Dissertation%20Final.pdf)**.
 
 ---
 
