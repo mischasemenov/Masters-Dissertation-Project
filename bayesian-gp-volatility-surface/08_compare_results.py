@@ -27,9 +27,13 @@ def matern52_kernel(X, Z, lengthscales, variance):
     return variance * (1.0 + jnp.sqrt(5.0) * d + (5.0 / 3.0) * dist_sq) * jnp.exp(-jnp.sqrt(5.0) * d)
 
 
-def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=1e-4):
+#must equal the jitter in exact_gp_model (07_gp_hmc.py), so predictions use the noise model the posterior was sampled under
+FIT_JITTER = 1e-6
+
+
+def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=FIT_JITTER):
     """
-    Predicts out-of-sample points using Cholesky factorisation in JAX. Slightly higher default jitter (1e-4) ensures numerical stability.
+    Predicts out-of-sample points using Cholesky factorisation in JAX, with the same diagonal term (var_n + jitter) used when sampling.
     """
     ell = jnp.array([ell_k, ell_t])
     K_XX = matern52_kernel(X_train, X_train, ell, var_f) + (var_n + jitter) * jnp.eye(X_train.shape[0])
