@@ -27,9 +27,13 @@ def matern52_kernel(X, Z, lengthscales, variance):
     return variance * (1.0 + jnp.sqrt(5.0) * d + (5.0 / 3.0) * dist_sq) * jnp.exp(-jnp.sqrt(5.0) * d)
 
 
-def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=1e-4):
+#must equal the jitter in exact_gp_model (07_gp_hmc.py), so predictions use the noise model the posterior was sampled under
+FIT_JITTER = 1e-6
+
+
+def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=FIT_JITTER):
     """
-    Predicts out-of-sample points using Cholesky factorisation in JAX. Slightly higher default jitter (1e-4) ensures numerical stability.
+    Predicts out-of-sample points using Cholesky factorisation in JAX, with the same diagonal term (var_n + jitter) used when sampling.
     """
     ell = jnp.array([ell_k, ell_t])
     K_XX = matern52_kernel(X_train, X_train, ell, var_f) + (var_n + jitter) * jnp.eye(X_train.shape[0])
@@ -43,10 +47,47 @@ def predict_gp(X_train, y_train, X_eval, ell_k, ell_t, var_f, var_n, jitter=1e-4
 vmap_predict = jax.vmap(predict_gp, in_axes=(None, None, None, 0, 0, 0, 0))
 
 
+def load_point_params(date_str, prior_dir="results/surfaces", tables_dir="results/tables"):
+    """
+    Returns (var_f, ell_k, ell_t, var_n, source) for the point-estimated GP, or None if nothing is found.
+    The baseline is the fit saved by 04_gp_point_estimation.py; the best-LML run from 06_restart_sensitivity.py
+    is used only as a fallback when that file is missing.
+    """
+    point_params_path = os.path.join(prior_dir, f"point_fit_{date_str}.npz")
+    restarts_path = os.path.join(tables_dir, f"restart_runs_{date_str}.csv")
+
+    if os.path.exists(point_params_path):
+        p = np.load(point_params_path)
+        return float(p['var_f']), float(p['ell_k']), float(p['ell_t']), float(p['var_n']), "04_gp_point_estimation"
+
+    if os.path.exists(restarts_path):
+        print(f"Warning: {point_params_path} not found; falling back to the best restart in {restarts_path}.")
+        restarts_df = pd.read_csv(restarts_path)
+        best = restarts_df.loc[restarts_df['lml'].idxmax()]
+        return (float(best['variance']), float(best['ell_k']), float(best['ell_t']), float(best['noise']),
+                "06_restart_sensitivity")
+
+    return None
+
+
+def load_bounded_point_params(date_str, prior_dir="results/surfaces"):
+    """
+    Returns (var_f, ell_k, ell_t, var_n) for the point GP fitted with the HMC prior ranges
+    (04_gp_point_estimation.py --bounded), or None if that fit is missing. There is no fallback:
+    the 06 restart runs are unbounded.
+    """
+    path = os.path.join(prior_dir, f"point_fit_bounded_{date_str}.npz")
+    if not os.path.exists(path):
+        return None
+    p = np.load(path)
+    return float(p['var_f']), float(p['ell_k']), float(p['ell_t']), float(p['var_n'])
+
+
 def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surfaces",
                     hmc_dir="results/diagnostics", tables_dir="results/tables"):
     """
-    Loads point-estimated and Bayesian HMC outputs, calculates OOS RMSE, and checks for calendar/butterfly arbitrage violations.
+    Loads the unbounded point GP, the bounded point GP (HMC prior ranges) and Bayesian HMC outputs, calculates OOS RMSE,
+    and checks for calendar/butterfly arbitrage violations. Returns three rows per date in that order.
     """
     #safe validation of processed design matrix
     proc_path = os.path.join(proc_dir, f"design_matrix_{date_str}.npz")
@@ -88,49 +129,49 @@ def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surf
 
     prior_test = prior.predict(X_test)
     prior_grid = prior.predict(X_grid)
-    point_params_path = os.path.join(prior_dir, f"point_fit_{date_str}.npz")
-    restarts_path = os.path.join(tables_dir, f"restart_runs_{date_str}.csv")
-
-    if os.path.exists(point_params_path):
-        #loaded directly from script 04 outputs
-        point_params = np.load(point_params_path)
-        var_f = point_params['var_f']
-        ell_k = point_params['ell_k']
-        ell_t = point_params['ell_t']
-        var_n = point_params['var_n']
-    elif os.path.exists(restarts_path):
-        #loaded from script 06 restarts csv
-        restarts_df = pd.read_csv(restarts_path)
-        best_point = restarts_df.loc[restarts_df['lml'].idxmax()]
-        var_f = best_point['variance']
-        ell_k = best_point['ell_k']
-        ell_t = best_point['ell_t']
-        var_n = best_point['noise']
-    else:
+    point_params = load_point_params(date_str, prior_dir=prior_dir, tables_dir=tables_dir)
+    if point_params is None:
         print(f"Skipping {date_str}: No point estimation parameters found.")
         print(f"Ensure 04_gp_point_estimation or 06_restart_sensitivity ran successfully.")
         return None
+    var_f, ell_k, ell_t, var_n, point_source = point_params
+    print(f"Point-estimated GP hyperparameters for {date_str} taken from {point_source}.")
+
+    strike_grid_raw = spot * np.exp(K_mesh)
+
+    def point_metrics(var_f, ell_k, ell_t, var_n):
+        """OOS IV RMSE and calendar/butterfly violation counts for a point GP with fixed hyperparameters."""
+        point_kernel = ConstantKernel(var_f, "fixed") * \
+                       Matern(length_scale=[ell_k, ell_t], length_scale_bounds="fixed", nu=2.5) + \
+                       WhiteKernel(noise_level=var_n, noise_level_bounds="fixed")
+
+        gp_point = GaussianProcessRegressor(kernel=point_kernel, optimizer=None)
+        gp_point.fit(X_train_s, y_train_s)
+
+        res_pred_point_s = gp_point.predict(X_test_s)
+        res_pred_point = scaler_y.inverse_transform(res_pred_point_s.reshape(-1, 1)).ravel()
+        w_pred_point = prior_test + res_pred_point
+        iv_pred_point = np.sqrt(np.maximum(w_pred_point / X_test[:, 1], 1e-6))
+        point_rmse = np.sqrt(np.mean((iv_test - iv_pred_point) ** 2))
+        grid_pred_point_s = gp_point.predict(X_grid_s)
+        w_grid_point = prior_grid + scaler_y.inverse_transform(grid_pred_point_s.reshape(-1, 1)).ravel()
+        iv_grid_point = np.sqrt(np.maximum(w_grid_point / X_grid[:, 1], 1e-6))
+        call_prices_point = utils.black_scholes_call(spot, strike_grid_raw, T_mesh, 0.05, iv_grid_point.reshape(30, 20))
+        point_cal_viol = utils.compute_calendar_arbitrage(t_grid_1d, w_grid_point.reshape(30, 20))
+        point_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_point)
+        return point_rmse, point_cal_viol, point_bl_viol
 
     #construct the Point-Estimated baseline GP model
-    point_kernel = ConstantKernel(var_f, "fixed") * \
-                   Matern(length_scale=[ell_k, ell_t], length_scale_bounds="fixed", nu=2.5) + \
-                   WhiteKernel(noise_level=var_n, noise_level_bounds="fixed")
+    point_rmse, point_cal_viol, point_bl_viol = point_metrics(var_f, ell_k, ell_t, var_n)
 
-    gp_point = GaussianProcessRegressor(kernel=point_kernel, optimizer=None)
-    gp_point.fit(X_train_s, y_train_s)
-
-    res_pred_point_s = gp_point.predict(X_test_s)
-    res_pred_point = scaler_y.inverse_transform(res_pred_point_s.reshape(-1, 1)).ravel()
-    w_pred_point = prior_test + res_pred_point
-    iv_pred_point = np.sqrt(np.maximum(w_pred_point / X_test[:, 1], 1e-6))
-    point_rmse = np.sqrt(np.mean((iv_test - iv_pred_point) ** 2))
-    grid_pred_point_s = gp_point.predict(X_grid_s)
-    w_grid_point = prior_grid + scaler_y.inverse_transform(grid_pred_point_s.reshape(-1, 1)).ravel()
-    iv_grid_point = np.sqrt(np.maximum(w_grid_point / X_grid[:, 1], 1e-6))
-    strike_grid_raw = spot * np.exp(K_mesh)
-    call_prices_point = utils.black_scholes_call(spot, strike_grid_raw, T_mesh, 0.05, iv_grid_point.reshape(30, 20))
-    point_cal_viol = utils.compute_calendar_arbitrage(t_grid_1d, w_grid_point.reshape(30, 20))
-    point_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_point)
+    #same model with length-scales restricted to the HMC prior ranges; its row is left empty if that fit is missing
+    bounded_params = load_bounded_point_params(date_str, prior_dir=prior_dir)
+    if bounded_params is None:
+        print(f"Warning: no bounded point GP fit for {date_str} (run 04_gp_point_estimation.py --bounded); "
+              f"leaving its row empty.")
+        bounded_rmse = bounded_cal_viol = bounded_bl_viol = np.nan
+    else:
+        bounded_rmse, bounded_cal_viol, bounded_bl_viol = point_metrics(*bounded_params)
 
     hmc_params_path = os.path.join(hmc_dir, f"hmc_samples_{date_str}.npz")
     if not os.path.exists(hmc_params_path):
@@ -188,11 +229,11 @@ def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surf
     hmc_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_hmc)
 
     results = {
-        "Date": [date_str, date_str],
-        "Method": ["Point-Estimated GP", "Bayesian HMC GP"],
-        "OOS_RMSE_IV": [point_rmse, hmc_rmse],
-        "Calendar_Violations": [point_cal_viol, hmc_cal_viol],
-        "Butterfly_BL_Violations": [point_bl_viol, hmc_bl_viol]
+        "Date": [date_str] * 3,
+        "Method": ["Point-Estimated GP", "Point-Estimated GP (Bounded)", "Bayesian HMC GP"],
+        "OOS_RMSE_IV": [point_rmse, bounded_rmse, hmc_rmse],
+        "Calendar_Violations": [point_cal_viol, bounded_cal_viol, hmc_cal_viol],
+        "Butterfly_BL_Violations": [point_bl_viol, bounded_bl_viol, hmc_bl_viol]
     }
 
     df = pd.DataFrame(results)

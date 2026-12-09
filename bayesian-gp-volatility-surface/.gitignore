@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Real CBOE data is proprietary: never commit it. Only the synthetic mock file is tracked.
+data/raw/*.csv
+!data/raw/SyntheticMock*.csv
+# Pipeline outputs are derived from that data (design matrices hold the raw implied vols and spot).
+data/processed/*.npz
+results/
