@@ -44,7 +44,7 @@ The code at tag `thesis-v1` produced the published results, but in the places be
 
 | # | Topic | Thesis says | Code does | Effect on results |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | HMC hyperparameter priors | §5.3.4: log ℓ_k, log ℓ_t, log σ_f ~ N(0, 1); log σ_n ~ N(−3, 1) | ℓ_k ~ Uniform(1, 3), ℓ_t ~ Uniform(0.2, 1.5), log σ_f ~ N(0, 1), log σ_n ~ N(−5, 0.5) (`07_gp_hmc.py:61-68`) | The published posterior plots (3 Mar 2020, 15 Feb 2024) stop sharply at ℓ_K = 1.0 and ℓ_T = 1.5, so the results come from these priors. The point GP has no comparable lower bound on length-scales, so part of HMC's arbitrage advantage may come from the bound rather than from averaging over hyperparameters. |
+| 1 | HMC hyperparameter priors | §5.3.4: log ℓ_k, log ℓ_t, log σ_f ~ N(0, 1); log σ_n ~ N(−3, 1) | ℓ_k ~ Uniform(1, 3), ℓ_t ~ Uniform(0.2, 1.5), log σ_f ~ N(0, 1), log σ_n ~ N(−5, 0.5) (`07_gp_hmc.py:61-68`) | The published posterior plots (3 Mar 2020, 15 Feb 2024) stop sharply at ℓ_K = 1.0 and ℓ_T = 1.5, so the results come from these priors. The point GP has no comparable lower bound on length-scales, so part of HMC's arbitrage advantage may come from the bound rather than from averaging over hyperparameters. **Added after `thesis-v1`:** `08_compare_results.py` also reports a point GP fitted within the same length-scale ranges (`04_gp_point_estimation.py --bounded`), which separates the effect of the bound from the effect of averaging. It has not yet been run on the real data. |
 | 2 | NUTS warmup | `num_warmup = 500` | 1000 (`07_gp_hmc.py:83`; `run_all.py` passes no override) | Longer step-size and mass-matrix adaptation. |
 | 3 | NUTS target acceptance | δ = 0.80 | 0.95 (`07_gp_hmc.py:110`) | Smaller leapfrog steps. |
 | 4 | Mass matrix | Diagonal | Dense (`dense_mass=True`, `07_gp_hmc.py:110`) | Different adaptation; no direct effect on the reported metrics. |
@@ -120,13 +120,20 @@ The scripts use paths relative to `bayesian-gp-volatility-surface/`, so run them
 
 ```bash
 cd bayesian-gp-volatility-surface
-for s in 01_ingest_spx 02_preprocess 03_prior_model 04_gp_point_estimation 05_topology_scan \
-         06_restart_sensitivity 07_gp_hmc 08_compare_results 09_plots; do
-    python "$s.py" --date 2024-01-24 || break
-done
+D=2024-01-24
+python 01_ingest_spx.py --date $D &&
+python 02_preprocess.py --date $D &&
+python 03_prior_model.py --date $D &&
+python 04_gp_point_estimation.py --date $D &&
+python 04_gp_point_estimation.py --date $D --bounded &&
+python 05_topology_scan.py --date $D &&
+python 06_restart_sensitivity.py --date $D &&
+python 07_gp_hmc.py --date $D &&
+python 08_compare_results.py --date $D &&
+python 09_plots.py --date $D
 ```
 
-Outputs are written to `data/processed/` and `results/`. `python run_all.py` runs the same stages for all 21 thesis dates; with only the mock file present, the other 20 dates stop at the ingestion stage because their input files are missing.
+Outputs are written to `data/processed/` and `results/`; `08_compare_results.py` reports three rows per date (unbounded point GP, bounded point GP, Bayesian HMC GP). `python run_all.py` runs the same stages for all 21 thesis dates; with only the mock file present, the other 20 dates stop at the ingestion stage because their input files are missing.
 
 ### 3. Running with Raw CBOE Data (If Licensed Access Available)
 

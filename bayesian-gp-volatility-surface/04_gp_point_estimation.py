@@ -14,8 +14,12 @@ import json
 import importlib
 TotalVariancePrior = importlib.import_module("03_prior_model").TotalVariancePrior
 
+#ranges of the Uniform priors on ell_k and ell_t in 07_gp_hmc.py (in standardised input units)
+HMC_LENGTH_SCALE_BOUNDS = [(1.0, 3.0), (0.2, 1.5)]
 
-def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surfaces", out_dir="results/diagnostics"):
+
+def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surfaces", out_dir="results/diagnostics",
+                 bounded=False):
     """Run point-estimated GP calibration for one date.
 
     Parameters
@@ -28,13 +32,18 @@ def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surface
         Directory containing the fitted prior parameters.
     out_dir : str, optional
         Directory used to store diagnostic output.
+    bounded : bool, optional
+        If True, restrict the length-scales to HMC_LENGTH_SCALE_BOUNDS (the HMC prior ranges) and save to
+        point_fit_bounded_<date>.npz and point_gp_bounded_<date>.json, leaving the unbounded outputs untouched.
 
     Returns
     -------
     None
         Diagnostics are written to disk.
     """
-    print(f"Running point-estimated GP for {date_str}...")
+    label = "bounded point-estimated GP" if bounded else "point-estimated GP"
+    suffix = "_bounded" if bounded else ""
+    print(f"Running {label} for {date_str}...")
 
     data = np.load(os.path.join(proc_dir, f"design_matrix_{date_str}.npz"))
     X_train = data['X_raw'][data['train_idx']]
@@ -59,7 +68,11 @@ def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surface
     y_train_s = scaler_y.transform(res_train.reshape(-1, 1)).ravel()
 
     #define anisotropic Matérn 5/2, the whitekernel is a covariance function which models white noise iid gaussian. we are adding 10^-5 to the diagonal of the covariance matrix. Refer to B.6 proof of the main text. Where sigma^2 is represented exactly by the WhiteNoise cov. function.
-    kernel = ConstantKernel(1.0) * Matern(length_scale=[1.0, 1.0], nu=2.5) + WhiteKernel(noise_level=1e-5)
+    if bounded:
+        matern = Matern(length_scale=[1.0, 1.0], length_scale_bounds=HMC_LENGTH_SCALE_BOUNDS, nu=2.5)
+    else:
+        matern = Matern(length_scale=[1.0, 1.0], nu=2.5)
+    kernel = ConstantKernel(1.0) * matern + WhiteKernel(noise_level=1e-5)
     gp = GaussianProcessRegressor(kernel=kernel, n_restarts_optimizer=5, random_state=42)
 
     #gp fit
@@ -87,19 +100,21 @@ def run_point_gp(date_str, proc_dir="data/processed", prior_dir="results/surface
         'variance_n': float(params[3]),
         'rmse_iv': float(rmse_iv)
     }
-    with open(os.path.join(out_dir, f"point_gp_{date_str}.json"), "w") as f:
+    with open(os.path.join(out_dir, f"point_gp{suffix}_{date_str}.json"), "w") as f:
         json.dump(results, f, indent=4)
 
     #save the fitted hyperparameters where 08_compare_results.py looks for the point-estimated baseline
     os.makedirs(prior_dir, exist_ok=True)
-    np.savez(os.path.join(prior_dir, f"point_fit_{date_str}.npz"),
+    np.savez(os.path.join(prior_dir, f"point_fit{suffix}_{date_str}.npz"),
              var_f=params[0], ell_k=params[1], ell_t=params[2], var_n=params[3])
 
-    print(f"Point GP LML: {results['lml']:.2f}, OOS IV RMSE: {rmse_iv:.6f}")
+    print(f"{label} LML: {results['lml']:.2f}, OOS IV RMSE: {rmse_iv:.6f}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--date", type=str, required=True)
+    parser.add_argument("--bounded", action="store_true",
+                        help="restrict length-scales to the HMC prior ranges and save to *_bounded_* files")
     args = parser.parse_args()
-    run_point_gp(args.date)
+    run_point_gp(args.date, bounded=args.bounded)
