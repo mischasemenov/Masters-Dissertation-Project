@@ -70,10 +70,24 @@ def load_point_params(date_str, prior_dir="results/surfaces", tables_dir="result
     return None
 
 
+def load_bounded_point_params(date_str, prior_dir="results/surfaces"):
+    """
+    Returns (var_f, ell_k, ell_t, var_n) for the point GP fitted with the HMC prior ranges
+    (04_gp_point_estimation.py --bounded), or None if that fit is missing. There is no fallback:
+    the 06 restart runs are unbounded.
+    """
+    path = os.path.join(prior_dir, f"point_fit_bounded_{date_str}.npz")
+    if not os.path.exists(path):
+        return None
+    p = np.load(path)
+    return float(p['var_f']), float(p['ell_k']), float(p['ell_t']), float(p['var_n'])
+
+
 def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surfaces",
                     hmc_dir="results/diagnostics", tables_dir="results/tables"):
     """
-    Loads point-estimated and Bayesian HMC outputs, calculates OOS RMSE, and checks for calendar/butterfly arbitrage violations.
+    Loads the unbounded point GP, the bounded point GP (HMC prior ranges) and Bayesian HMC outputs, calculates OOS RMSE,
+    and checks for calendar/butterfly arbitrage violations. Returns three rows per date in that order.
     """
     #safe validation of processed design matrix
     proc_path = os.path.join(proc_dir, f"design_matrix_{date_str}.npz")
@@ -123,26 +137,41 @@ def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surf
     var_f, ell_k, ell_t, var_n, point_source = point_params
     print(f"Point-estimated GP hyperparameters for {date_str} taken from {point_source}.")
 
-    #construct the Point-Estimated baseline GP model
-    point_kernel = ConstantKernel(var_f, "fixed") * \
-                   Matern(length_scale=[ell_k, ell_t], length_scale_bounds="fixed", nu=2.5) + \
-                   WhiteKernel(noise_level=var_n, noise_level_bounds="fixed")
-
-    gp_point = GaussianProcessRegressor(kernel=point_kernel, optimizer=None)
-    gp_point.fit(X_train_s, y_train_s)
-
-    res_pred_point_s = gp_point.predict(X_test_s)
-    res_pred_point = scaler_y.inverse_transform(res_pred_point_s.reshape(-1, 1)).ravel()
-    w_pred_point = prior_test + res_pred_point
-    iv_pred_point = np.sqrt(np.maximum(w_pred_point / X_test[:, 1], 1e-6))
-    point_rmse = np.sqrt(np.mean((iv_test - iv_pred_point) ** 2))
-    grid_pred_point_s = gp_point.predict(X_grid_s)
-    w_grid_point = prior_grid + scaler_y.inverse_transform(grid_pred_point_s.reshape(-1, 1)).ravel()
-    iv_grid_point = np.sqrt(np.maximum(w_grid_point / X_grid[:, 1], 1e-6))
     strike_grid_raw = spot * np.exp(K_mesh)
-    call_prices_point = utils.black_scholes_call(spot, strike_grid_raw, T_mesh, 0.05, iv_grid_point.reshape(30, 20))
-    point_cal_viol = utils.compute_calendar_arbitrage(t_grid_1d, w_grid_point.reshape(30, 20))
-    point_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_point)
+
+    def point_metrics(var_f, ell_k, ell_t, var_n):
+        """OOS IV RMSE and calendar/butterfly violation counts for a point GP with fixed hyperparameters."""
+        point_kernel = ConstantKernel(var_f, "fixed") * \
+                       Matern(length_scale=[ell_k, ell_t], length_scale_bounds="fixed", nu=2.5) + \
+                       WhiteKernel(noise_level=var_n, noise_level_bounds="fixed")
+
+        gp_point = GaussianProcessRegressor(kernel=point_kernel, optimizer=None)
+        gp_point.fit(X_train_s, y_train_s)
+
+        res_pred_point_s = gp_point.predict(X_test_s)
+        res_pred_point = scaler_y.inverse_transform(res_pred_point_s.reshape(-1, 1)).ravel()
+        w_pred_point = prior_test + res_pred_point
+        iv_pred_point = np.sqrt(np.maximum(w_pred_point / X_test[:, 1], 1e-6))
+        point_rmse = np.sqrt(np.mean((iv_test - iv_pred_point) ** 2))
+        grid_pred_point_s = gp_point.predict(X_grid_s)
+        w_grid_point = prior_grid + scaler_y.inverse_transform(grid_pred_point_s.reshape(-1, 1)).ravel()
+        iv_grid_point = np.sqrt(np.maximum(w_grid_point / X_grid[:, 1], 1e-6))
+        call_prices_point = utils.black_scholes_call(spot, strike_grid_raw, T_mesh, 0.05, iv_grid_point.reshape(30, 20))
+        point_cal_viol = utils.compute_calendar_arbitrage(t_grid_1d, w_grid_point.reshape(30, 20))
+        point_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_point)
+        return point_rmse, point_cal_viol, point_bl_viol
+
+    #construct the Point-Estimated baseline GP model
+    point_rmse, point_cal_viol, point_bl_viol = point_metrics(var_f, ell_k, ell_t, var_n)
+
+    #same model with length-scales restricted to the HMC prior ranges; its row is left empty if that fit is missing
+    bounded_params = load_bounded_point_params(date_str, prior_dir=prior_dir)
+    if bounded_params is None:
+        print(f"Warning: no bounded point GP fit for {date_str} (run 04_gp_point_estimation.py --bounded); "
+              f"leaving its row empty.")
+        bounded_rmse = bounded_cal_viol = bounded_bl_viol = np.nan
+    else:
+        bounded_rmse, bounded_cal_viol, bounded_bl_viol = point_metrics(*bounded_params)
 
     hmc_params_path = os.path.join(hmc_dir, f"hmc_samples_{date_str}.npz")
     if not os.path.exists(hmc_params_path):
@@ -200,11 +229,11 @@ def compare_methods(date_str, proc_dir="data/processed", prior_dir="results/surf
     hmc_bl_viol = utils.compute_butterfly_arbitrage(strike_grid_raw[:, 0], call_prices_hmc)
 
     results = {
-        "Date": [date_str, date_str],
-        "Method": ["Point-Estimated GP", "Bayesian HMC GP"],
-        "OOS_RMSE_IV": [point_rmse, hmc_rmse],
-        "Calendar_Violations": [point_cal_viol, hmc_cal_viol],
-        "Butterfly_BL_Violations": [point_bl_viol, hmc_bl_viol]
+        "Date": [date_str] * 3,
+        "Method": ["Point-Estimated GP", "Point-Estimated GP (Bounded)", "Bayesian HMC GP"],
+        "OOS_RMSE_IV": [point_rmse, bounded_rmse, hmc_rmse],
+        "Calendar_Violations": [point_cal_viol, bounded_cal_viol, hmc_cal_viol],
+        "Butterfly_BL_Violations": [point_bl_viol, bounded_bl_viol, hmc_bl_viol]
     }
 
     df = pd.DataFrame(results)

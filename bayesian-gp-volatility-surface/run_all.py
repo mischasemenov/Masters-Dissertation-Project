@@ -87,6 +87,8 @@ def run_single_date(date, script_dir, python_cmd):
                        capture_output=True)
         subprocess.run([python_cmd, os.path.join(script_dir, "04_gp_point_estimation.py"), "--date", date], check=True,
                        capture_output=True)
+        subprocess.run([python_cmd, os.path.join(script_dir, "04_gp_point_estimation.py"), "--date", date, "--bounded"],
+                       check=True, capture_output=True)
         subprocess.run([python_cmd, os.path.join(script_dir, "05_topology_scan.py"), "--date", date], check=True,
                        capture_output=True)
         subprocess.run([python_cmd, os.path.join(script_dir, "06_restart_sensitivity.py"), "--date", date], check=True,
